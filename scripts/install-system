@@ -1,0 +1,141 @@
+#!/bin/bash
+# One-time setup so the FortiVPN menu bar app works as your normal user.
+# Run it in a terminal:  sudo ./scripts/install-system
+# Run it again after "brew upgrade openfortivpn" or "brew upgrade openssl@3".
+#
+# It installs these and changes nothing else:
+#   /Library/Application Support/FortiVPNBar/          daemon script + a root-owned
+#                                                       copy of openfortivpn
+#   /Library/LaunchDaemons/com.github.pandect.fortivpn-bar.plist   the daemon
+#   /etc/sudoers.d/fortivpn-bar                         lets you start/stop it
+#   /etc/openfortivpn/config                            only if missing: copied from Homebrew's
+set -euo pipefail
+
+LABEL=com.github.pandect.fortivpn-bar
+APP="/Library/Application Support/FortiVPNBar"
+PLIST="/Library/LaunchDaemons/$LABEL.plist"
+SUDOERS=/etc/sudoers.d/fortivpn-bar
+CONFIG=/etc/openfortivpn/config
+
+[ "$(uname -s)" = Darwin ] || { echo "This is the macOS installer." >&2; exit 1; }
+[ "$EUID" -eq 0 ] || { echo "Run this with sudo." >&2; exit 1; }
+user="${SUDO_USER:-}"
+[ -n "$user" ] && [ "$user" != root ] || { echo "Run this with sudo from your own account." >&2; exit 1; }
+uid="$(id -u "$user")"
+[[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ne 0 ] || { echo "Unexpected uid for $user: $uid" >&2; exit 1; }
+
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# --- openfortivpn ----------------------------------------------------------
+# Homebrew's files belong to you, not root. Running Homebrew's openfortivpn
+# as root without a password would let anything running as you swap that
+# binary (or its OpenSSL) and get root. So a copy goes into a root-owned
+# folder, with its non-system libraries next to it.
+src="${1:-}"
+if [ -z "$src" ]; then
+  for c in /opt/homebrew/bin/openfortivpn /usr/local/bin/openfortivpn; do
+    [ -x "$c" ] && { src="$c"; break; }
+  done
+fi
+[ -n "$src" ] && [ -x "$src" ] || {
+  echo "openfortivpn not found. Install it (brew install openfortivpn) or pass its path:" >&2
+  echo "  sudo $0 /path/to/openfortivpn" >&2
+  exit 1
+}
+
+# Paths a dylib may come from without being copied: owned by the system.
+is_system_lib() {
+  case "$1" in /usr/lib/*|/System/*) return 0 ;; esac
+  return 1
+}
+
+# Non-system libraries a Mach-O file loads (skipping a dylib's own id line).
+deps_of() {
+  local file="$1" own
+  own="$(otool -D "$file" 2>/dev/null | sed -n 2p)"
+  otool -L "$file" | tail -n +2 | awk '{print $1}' | while read -r dep; do
+    [ "$dep" = "$own" ] && continue
+    is_system_lib "$dep" && continue
+    echo "$dep"
+  done
+}
+
+staging="$(mktemp -d /tmp/fortivpn-bar.XXXXXX)"
+trap 'rm -rf "$staging"' EXIT
+mkdir -p "$staging/lib"
+cp "$src" "$staging/openfortivpn"
+
+# Copy every non-system library, transitively, and point the references at
+# the copies: @executable_path/lib/ from the binary, @loader_path/ between libs.
+# (cp follows Homebrew's symlinks, so the real files are copied.)
+queue=("$staging/openfortivpn")
+copied=" "
+i=0
+while [ "$i" -lt "${#queue[@]}" ]; do
+  file="${queue[$i]}"
+  i=$((i + 1))
+  for dep in $(deps_of "$file"); do
+    case "$dep" in
+      @rpath/*|@loader_path/*|@executable_path/*)
+        echo "Can't bundle $dep (relative reference in $file)." >&2; exit 1 ;;
+    esac
+    base="$(basename "$dep")"
+    if [ "$file" = "$staging/openfortivpn" ]; then
+      install_name_tool -change "$dep" "@executable_path/lib/$base" "$file" 2>/dev/null
+    else
+      install_name_tool -change "$dep" "@loader_path/$base" "$file" 2>/dev/null
+    fi
+    case "$copied" in *" $base "*) continue ;; esac
+    copied="$copied$base "
+    cp "$dep" "$staging/lib/$base"
+    chmod u+w "$staging/lib/$base"
+    install_name_tool -id "@loader_path/$base" "$staging/lib/$base" 2>/dev/null
+    queue+=("$staging/lib/$base")
+  done
+done
+
+# install_name_tool breaks the code signature; Apple Silicon refuses to run
+# unsigned code, so sign the copies ad hoc.
+for f in "$staging"/lib/* "$staging/openfortivpn"; do
+  [ -f "$f" ] || continue
+  codesign --force --sign - "$f" 2>/dev/null
+done
+
+mkdir -p "$APP"
+rm -rf "$APP/lib" "$APP/openfortivpn"
+cp -R "$staging/lib" "$APP/lib"
+cp "$staging/openfortivpn" "$APP/openfortivpn"
+install -m 0755 "$here/system/fortivpn-daemon" "$APP/fortivpn-daemon"
+chown -R root:wheel "$APP"
+chmod 0755 "$APP" "$APP/lib" "$APP/openfortivpn"
+chmod 0644 "$APP"/lib/* 2>/dev/null || true
+
+"$APP/openfortivpn" --version >/dev/null 2>&1 || {
+  echo "The copied openfortivpn does not run. Check: \"$APP/openfortivpn\" --version" >&2
+  exit 1
+}
+
+# --- config ----------------------------------------------------------------
+if [ ! -r "$CONFIG" ]; then
+  for c in /opt/homebrew/etc/openfortivpn/config /usr/local/etc/openfortivpn/config; do
+    if [ -r "$c" ]; then
+      mkdir -p "$(dirname "$CONFIG")"
+      install -m 0600 -o root -g wheel "$c" "$CONFIG"
+      echo "Copied $c to $CONFIG (root-owned from now on; edit that one)."
+      break
+    fi
+  done
+fi
+[ -r "$CONFIG" ] || echo "Note: $CONFIG not found; create it before connecting." >&2
+
+# --- launchd daemon --------------------------------------------------------
+launchctl bootout "system/$LABEL" 2>/dev/null || true
+install -m 0644 -o root -g wheel "$here/system/$LABEL.plist" "$PLIST"
+launchctl bootstrap system "$PLIST"
+
+# --- sudoers ---------------------------------------------------------------
+sed "s/^#@UID@ /#$uid /" "$here/system/fortivpn-bar.sudoers" > "$staging/sudoers"
+visudo -cf "$staging/sudoers" >/dev/null || { echo "sudoers rule failed to validate; nothing changed there." >&2; exit 1; }
+install -m 0440 -o root -g wheel "$staging/sudoers" "$SUDOERS"
+
+echo "Done. $user can now start and stop the FortiVPN daemon without a password."

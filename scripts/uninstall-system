@@ -1,0 +1,11 @@
+#!/bin/bash
+# Removes everything scripts/install-system put in place, except
+# /etc/openfortivpn/config.  Run it with sudo.
+set -euo pipefail
+[ "$EUID" -eq 0 ] || { echo "Run this with sudo." >&2; exit 1; }
+
+LABEL=com.github.pandect.fortivpn-bar
+launchctl bootout "system/$LABEL" 2>/dev/null || true
+rm -f "/Library/LaunchDaemons/$LABEL.plist" /etc/sudoers.d/fortivpn-bar /var/log/fortivpn-bar.log
+rm -rf "/Library/Application Support/FortiVPNBar" /var/run/fortivpn-bar
+echo "Removed. /etc/openfortivpn/config was left in place."

@@ -1,0 +1,4 @@
+# Installed to /etc/sudoers.d/fortivpn-bar by scripts/install-system.
+# Lets the user with the uid below start and stop the FortiVPN launchd daemon
+# without a password, with exactly these arguments. It grants nothing else.
+#@UID@ ALL = (root) NOPASSWD: /bin/launchctl kickstart system/com.github.pandect.fortivpn-bar, /bin/launchctl kill SIGTERM system/com.github.pandect.fortivpn-bar

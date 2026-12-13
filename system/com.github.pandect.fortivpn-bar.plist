@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Installed to /Library/LaunchDaemons by scripts/install-system.
+
+  openfortivpn needs root for pppd, routes and DNS, so it runs here as a
+  launchd daemon. It never starts on its own (no RunAtLoad, no KeepAlive):
+  only "launchctl kickstart" starts it, which the sudoers rule next to this
+  file lets your user run without a password.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.github.pandect.fortivpn-bar</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/Application Support/FortiVPNBar/fortivpn-daemon</string>
+  </array>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <!-- Time to tear the tunnel down after SIGTERM before launchd kills it. -->
+  <key>ExitTimeOut</key>
+  <integer>20</integer>
+  <key>StandardOutPath</key>
+  <string>/var/log/fortivpn-bar.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/fortivpn-bar.log</string>
+</dict>
+</plist>

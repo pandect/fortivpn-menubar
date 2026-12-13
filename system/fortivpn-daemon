@@ -1,0 +1,111 @@
+#!/bin/bash
+# Installed to /Library/Application Support/FortiVPNBar by scripts/install-system
+# and run by launchd as root (system/com.github.pandect.fortivpn-bar.plist).
+#
+# The macOS stand-in for openfortivpn-saml.service: it runs openfortivpn with a
+# fixed command line and reports progress in /var/run/fortivpn-bar, which only
+# root can write and everyone can read:
+#
+#   status     "<state>\t<pid of this script>"
+#              state: connecting|connected|disconnecting|disconnected|failed
+#   login-url  the SAML login URL of this run, once openfortivpn prints it
+#   openfortivpn.log  this run's output (root only)
+#
+# launchd starts it on "launchctl kickstart" and stops it with SIGTERM; the
+# sudoers rule lets your user send exactly those two commands.
+# Written for the bash 3.2 macOS ships.
+set -u
+
+APP="/Library/Application Support/FortiVPNBar"
+RUN=/var/run/fortivpn-bar
+LOG="$RUN/openfortivpn.log"
+CONFIG=/etc/openfortivpn/config
+LOGIN_TIMEOUT=300   # seconds to finish the SAML login, like TimeoutStartSec=5min
+STOP_TIMEOUT=15     # seconds openfortivpn gets to tear down before SIGKILL
+
+umask 022
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+mkdir -p "$RUN"
+chown root:wheel "$RUN"
+chmod 0755 "$RUN"
+
+set_state() {
+  printf '%s\t%s\n' "$1" "$$" > "$RUN/status.tmp" && mv -f "$RUN/status.tmp" "$RUN/status"
+}
+
+rm -f "$RUN/login-url" "$RUN/login-url.tmp"
+: > "$LOG"
+chmod 0600 "$LOG"
+
+if [ ! -r "$CONFIG" ]; then
+  echo "fortivpn-daemon: $CONFIG not found" >> "$LOG"
+  set_state failed
+  exit 1
+fi
+
+set_state connecting
+
+stopping=0
+stop_at=0
+timed_out=0
+state=connecting
+started=$(date +%s)
+
+"$APP/openfortivpn" -c "$CONFIG" --saml-login -v >> "$LOG" 2>&1 &
+child=$!
+
+on_stop() {
+  if [ "$stopping" -eq 0 ]; then
+    stopping=1
+    stop_at=$(date +%s)
+    set_state disconnecting
+    kill -TERM "$child" 2>/dev/null
+  fi
+}
+trap on_stop TERM INT HUP
+
+while kill -0 "$child" 2>/dev/null; do
+  now=$(date +%s)
+  if [ "$stopping" -eq 1 ]; then
+    if [ $(( now - stop_at )) -ge "$STOP_TIMEOUT" ]; then
+      kill -KILL "$child" 2>/dev/null
+    fi
+  elif [ "$state" = connecting ]; then
+    if grep -q 'Tunnel is up and running' "$LOG"; then
+      state=connected
+      set_state connected
+      rm -f "$RUN/login-url"
+    else
+      if [ ! -s "$RUN/login-url" ]; then
+        # Only http(s) URLs are passed on, so the app never opens anything else.
+        url=$(sed -n "s/.*Authenticate at '\(https\{0,1\}:\/\/[^' ]*\)'.*/\1/p" "$LOG" | tail -n 1)
+        if [ -n "$url" ]; then
+          printf '%s\n' "$url" > "$RUN/login-url.tmp" && mv -f "$RUN/login-url.tmp" "$RUN/login-url"
+        fi
+      fi
+      if [ $(( now - started )) -ge "$LOGIN_TIMEOUT" ]; then
+        echo "fortivpn-daemon: no login within ${LOGIN_TIMEOUT}s, giving up" >> "$LOG"
+        timed_out=1
+        on_stop
+      fi
+    fi
+  fi
+  # Sleep in the background so a SIGTERM is handled at once.
+  sleep 1 &
+  wait $! 2>/dev/null
+done
+
+wait "$child" 2>/dev/null
+rc=$?
+rm -f "$RUN/login-url" "$RUN/login-url.tmp"
+
+if [ "$timed_out" -eq 1 ]; then
+  set_state failed
+elif [ "$stopping" -eq 1 ] || [ "$rc" -eq 0 ]; then
+  set_state disconnected
+else
+  echo "fortivpn-daemon: openfortivpn exited with status $rc" >> "$LOG"
+  set_state failed
+fi
+exit 0

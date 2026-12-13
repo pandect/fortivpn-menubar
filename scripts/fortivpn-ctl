@@ -1,0 +1,83 @@
+#!/bin/bash
+# FortiVPN command line helper for macOS. Runs as your normal user; root work
+# is done by the launchd daemon, which the sudoers rule lets you start and stop.
+#
+#   fortivpn-ctl status      prints "<state>\t<address>"
+#                            state: disconnected|connecting|connected|disconnecting|failed|missing
+#   fortivpn-ctl connect     start the VPN and open the SAML login page
+#   fortivpn-ctl disconnect  stop the VPN
+#   fortivpn-ctl toggle      connect or disconnect
+#   fortivpn-ctl login       open the SAML login page again
+#
+# The menu bar app does the same on its own; this is for terminals,
+# keyboard shortcuts (Shortcuts, Raycast, skhd, ...) and scripts.
+set -uo pipefail
+
+LABEL=com.github.pandect.fortivpn-bar
+RUN=/var/run/fortivpn-bar
+LOGIN_WAIT=30   # seconds to wait for openfortivpn to print the login URL
+
+notify() { osascript -e "display notification \"$1\" with title \"FortiVPN\"" >/dev/null 2>&1 || true; }
+
+installed() { [ -f "/Library/LaunchDaemons/$LABEL.plist" ]; }
+
+state() {
+  installed || { echo missing; return; }
+  local s pid
+  [ -r "$RUN/status" ] || { echo disconnected; return; }
+  IFS=$'\t' read -r s pid < "$RUN/status"
+  case "$s" in
+    connecting|connected|disconnecting)
+      # A daemon that died without cleaning up leaves a stale status behind.
+      if [[ "$pid" =~ ^[0-9]+$ ]] && ps -p "$pid" >/dev/null 2>&1; then echo "$s"; else echo disconnected; fi ;;
+    failed) echo failed ;;
+    *) echo disconnected ;;
+  esac
+}
+
+address() {
+  ifconfig 2>/dev/null | awk '/^[a-z]/ { ppp = ($1 ~ /^ppp/) } ppp && $1 == "inet" { print $2; exit }'
+}
+
+open_login() {
+  local url="" i
+  for (( i = 0; i < LOGIN_WAIT * 2; i++ )); do
+    [ -r "$RUN/login-url" ] && url="$(head -n 1 "$RUN/login-url")"
+    [[ "$url" =~ ^https?:// ]] && break
+    url=""
+    case "$(state)" in connected|failed|disconnected) return 0 ;; esac
+    sleep 0.5
+  done
+  if [ -n "$url" ]; then
+    open "$url"
+  else
+    notify "No login page was offered. Check: sudo cat $RUN/openfortivpn.log"
+  fi
+}
+
+connect() {
+  installed || { notify "Not set up yet. Run scripts/install-system with sudo once."; exit 1; }
+  case "$(state)" in
+    connected) exit 0 ;;
+    connecting) open_login; exit 0 ;;
+  esac
+  sudo -n /bin/launchctl kickstart "system/$LABEL" || { notify "Could not start the VPN (sudoers rule missing?)."; exit 1; }
+  open_login
+}
+
+disconnect() {
+  sudo -n /bin/launchctl kill SIGTERM "system/$LABEL" 2>/dev/null || true
+}
+
+case "${1-}" in
+  status) printf '%s\t%s\n' "$(state)" "$(address)" ;;
+  connect) connect ;;
+  disconnect) disconnect ;;
+  toggle)
+    case "$(state)" in
+      connected|connecting) disconnect ;;
+      *) connect ;;
+    esac ;;
+  login) open_login ;;
+  *) echo "usage: $0 status|connect|disconnect|toggle|login" >&2; exit 2 ;;
+esac

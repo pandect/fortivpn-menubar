@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4F8DF7"/>
+      <stop offset="1" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D6E4FF"/>
+    </linearGradient>
+    <linearGradient id="lock" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2F62D8"/>
+      <stop offset="1" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <filter id="drop" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+      <feOffset dy="12"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.35"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <!-- macOS icon grid: 824x824 rounded square inside a 1024 canvas -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" filter="url(#drop)"/>
+  <!-- shield -->
+  <path filter="url(#drop)" fill="url(#shield)"
+        d="M512 222 C592 270 664 288 742 292 L742 492 C742 652 640 754 512 812
+           C384 754 282 652 282 492 L282 292 C360 288 432 270 512 222 Z"/>
+  <!-- padlock -->
+  <path d="M462 520 V462 A50 50 0 0 1 562 462 V520" fill="none"
+        stroke="url(#lock)" stroke-width="34" stroke-linecap="round"/>
+  <rect x="424" y="500" width="176" height="146" rx="26" fill="url(#lock)"/>
+  <circle cx="512" cy="558" r="20" fill="#FFFFFF"/>
+  <rect x="502" y="566" width="20" height="44" rx="8" fill="#FFFFFF"/>
+</svg>
